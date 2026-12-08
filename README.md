@@ -1,59 +1,77 @@
-# Recursive Reasoner — 4GB 범용 지능을 향한 첫 실험
+# Recursive Reasoner — depth as a computation dial for tiny models
 
-## 이 프로젝트의 목표
+*[한국어 버전 README.ko.md](README.ko.md)*
 
-장기 목표: 제미나이급 범용 성능을 4GB VRAM에서 구현하는 연구 프로그램.
+**Long-term goal**: general capability at consumer-scale memory budgets by replacing scale with iterative computation.
+This repository is the empirical foundation: a weight-shared recursive reasoning kernel, tested first on Sudoku, then on morphological composition and parsing.
 
-이 저장소는 그 **Phase 0**이다: 재귀적 가중치 공유 추론 커널의 재현과 검증.
+## Core idea
 
-## 핵심 아이디어
-
-일반 트랜스포머는 깊이가 곧 메모리다 (층마다 다른 가중치).
-이 모델은 **같은 블록을 반복 실행**한다 — 깊이가 계산 시간이 된다.
+Standard transformers: depth = memory (each layer has its own weights).
+This model: **the same block runs in a loop** — depth becomes compute time, not memory.
 
 ```
-일반 트랜스포머:  [층1][층2][층3]...[층32]   <- 가중치 32벌 저장
-재귀 추론 커널:   [블록] x16회 반복           <- 가중치 1벌 저장, 깊이는 자유
+Standard transformer:  [L1][L2][L3]...[L32]   <- 32 sets of weights
+Recursive kernel:      [block] x N iterations <- 1 set of weights, depth is free
 ```
 
-이것이 성립하려면: "추론은 암기가 아니라 알고리즘이며, 알고리즘은
-적은 파라미터로 표현 가능해야 한다." HRM(27M)과 TRM(7M)이 이 방향의
-증거를 보였고, 우리는 직접 재현한 뒤 더 극단으로 민다.
+For this to work, reasoning must be an algorithm rather than memorization — and algorithms must be expressible in few parameters. HRM (27M) and TRM (7M) showed evidence in this direction; we reproduce independently and push further.
 
-## 파일 구성
+## Key results (see EXPERIMENTS.md for full log)
 
-| 파일 | 역할 |
+**Sudoku (EXP-001~004)** — 1.6M-param recursive kernel:
+- Depth 1: 0% → depth 24: 97.8% puzzle accuracy on extreme Sudoku
+- Random-depth training + per-step deep supervision prevents depth collapse
+- Depth generalizes beyond training depth
+
+**Morphology bridge (EXP-M1~M4)** — the kernel applied to a Quechua-inspired synthetic morphology (slot-based inflection with dominant-recessive vowel harmony):
+- **M1/M2 (composition)**: letter-level compositional generalization to unseen stems succeeds — but depth curves are flat. Composition is function computation: inputs fully determine outputs, so one pass suffices. No depth collapse either — fixed-point stability confirmed (unlike EXP-010 LM degradation).
+- **M3 (parsing)**: **first positive depth signal** — exact-parse accuracy rises 0.29→0.36 across depth 1→3, and errors localize exactly at stem-boundary ambiguity. Depth helps only where iterative constraint negotiation is needed.
+- **M4-pilot**: naive prediction (more slots → later saturation) **falsified** — morphological constraint graphs are star-shaped (central stem decision + parallel evidence), not chains.
+
+**Refined theory — the depth-response law**:
+> Recursion depth requirements scale with the **serial dependency depth of the constraint graph** — not with output complexity, not with constraint count. Star topologies (parallel evidence) saturate shallow; chain topologies (serial premises) saturate deep.
+
+This unifies three results: Sudoku needs depth 16-24 (long serial propagation), morphology parsing saturates at 3 (star topology), LM generation degrades with depth (no fixed point).
+
+## Asymmetry finding
+Parsing/verification demands recursion; generation does not. This mirrors the verifier-competence constraint from the sister project [`local-rag`](https://github.com/thkang602103-png/local-rag) and directly informs architecture design: allocate recurrence asymmetrically — shallow generation, deep verification.
+
+## Files
+
+| File | Role |
 |---|---|
-| `sudoku.py` | 퍼즐 생성/유일해 검증/규칙보존 증강 |
-| `gen_data.py` | 멀티프로세싱 데이터셋 사전 생성 |
-| `model.py` | 재귀 추론 커널 (연구의 핵심 대상) |
-| `train.py` | deep supervision 학습 |
-| `evaluate.py` | 재귀 깊이-정확도 곡선 측정 |
+| `sudoku.py` | Puzzle generation / uniqueness check / rule-preserving augmentation |
+| `gen_data.py` | Multiprocess dataset generation |
+| `model.py` | Recursive reasoning kernel (the core research object) |
+| `train.py` | Deep-supervision training |
+| `evaluate.py` | Depth-accuracy curve measurement |
+| `morpho/` | EXP-M1~M4 morphology bridge: generators, data builders, trainers, evaluators |
 
-## 실행 방법
+## Usage
 
 ```bash
-# 1. 데이터 생성 (한 번만)
+# 1. Generate data (once)
 python gen_data.py --n_train 20000 --n_test 500 --blanks_min 30 --blanks_max 50
 
-# 2. 학습
+# 2. Train
 python train.py --data data/sudoku_train20000_test500_b30-50.npz --steps 30000
 
-# 3. 재귀 깊이 실험 (연구의 핵심 측정)
+# 3. Depth-accuracy experiment (the core measurement)
 python evaluate.py --ckpt checkpoints/best.pt --data data/sudoku_train20000_test500_b30-50.npz \
     --step_list 1 2 4 8 16 24 32 48
+
+# Morphology experiments (fully synthetic, self-contained)
+cd morpho && python morpho3_data.py && python train_morpho3.py && python eval_morpho3.py
 ```
 
-## 연구 로드맵
+## Roadmap
 
-- **Phase 0** (지금): 재귀 커널이 스도쿠를 학습하는가? 깊이를 늘리면 성능이 오르는가?
-- **Phase 1**: 루프 누적 양자화 — 가중치를 1.58~2bit로 줄일 때 재귀 오차 누적은 어떻게 되는가
-- **Phase 2**: 잠재 공간 추론 + 적응적 정지 (문제가 어려울수록 더 오래 사고)
-- **Phase 3**: 지식-추론 분리 학습 (암기 금지, 검색 강제)
-- **Phase 4**: 통합 및 스케일업
+- **Phase 0** (here): does the recursive kernel learn at all? does depth scale performance? ✓
+- **Phase 1**: loop-accumulated quantization — error accumulation at 1.58~2bit weights
+- **Phase 2**: latent-space reasoning + adaptive halting (harder problems think longer)
+- **Phase 3**: knowledge-reasoning separation training (memorization forbidden, retrieval forced)
+- **Phase 4**: integration and scale-up
 
-## 관찰해야 할 핵심 질문
-
-1. 스텝별 정확도가 단조 증가하는가? -> "오래 생각할수록 좋아진다"의 증거
-2. 학습 시 16스텝인데 32스텝으로 추론하면? -> 깊이 일반화 여부
-3. 최종 정확도는 파라미터 수 대비 어느 수준인가? -> TRM(7M)과 비교 기준
+## Next sharp experiment (designed, not yet run)
+Serial-depth validation inside Sudoku itself: measure per-puzzle constraint-propagation rounds with a deterministic solver, correlate with the neural model's saturation depth. Prediction: easy puzzles (short chains) saturate at shallow depth. Zero training required — checkpoints exist.
