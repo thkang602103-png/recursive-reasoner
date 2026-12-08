@@ -1,0 +1,9 @@
+checkpoints*/
+morpho/ckpt_*/
+*.pt
+*.npz
+__pycache__/
+*.log
+*.gif
+nohup.out
+data_lm/*.npy
